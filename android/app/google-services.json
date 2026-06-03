@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "18756504539",
+    "project_id": "chalo-chaly-b04cb",
+    "storage_bucket": "chalo-chaly-b04cb.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:18756504539:android:2d5dc30d5ac471aa64f5fe",
+        "android_client_info": {
+          "package_name": "com.shareride.chalochaly"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA0kuzMFSDYAjcE8vSSNwE6hwsHQSOUJ8g"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

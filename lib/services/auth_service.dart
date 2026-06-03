@@ -1,13 +1,13 @@
 import 'package:chalo_chaly/database/database_helper.dart';
 import 'package:chalo_chaly/models/user_model.dart';
+import 'package:chalo_chaly/services/firebase_auth_service.dart';
+import 'package:chalo_chaly/services/firestore_service.dart';
 import 'package:chalo_chaly/utils/validators.dart';
-import 'package:uuid/uuid.dart';
-import 'package:crypto/crypto.dart';
-import 'dart:convert';
 
 class AuthService {
   final DatabaseHelper _databaseHelper = DatabaseHelper();
-  static const uuid = Uuid();
+  final FirebaseAuthService _firebaseAuthService = FirebaseAuthService();
+  final FirestoreService _firestoreService = FirestoreService();
 
   // Register a new user
   Future<Map<String, dynamic>> register({
@@ -39,40 +39,34 @@ class AuthService {
       // Format mobile number
       final formattedMobile = Validators.formatMobileNumber(mobileNumber);
 
-      // Check if mobile number already exists
-      final existingUser =
-          await _databaseHelper.getUserByMobileNumber(formattedMobile);
-      if (existingUser != null) {
-        return {
-          'success': false,
-          'message': 'This mobile number is already registered',
-          'errors': {'mobileNumber': 'Mobile number already exists'},
-        };
-      }
-
-      // Hash password
-      final hashedPassword = _hashPassword(password);
-
-      // Create new user
-      final newUser = User(
-        id: uuid.v4(),
-        fullName: fullName.trim(),
+      // Call Firebase Auth to register user
+      final result = await _firebaseAuthService.register(
+        fullName: fullName,
         mobileNumber: formattedMobile,
-        password: hashedPassword,
+        password: password,
         userType: userType,
-        createdAt: DateTime.now(),
-        updatedAt: DateTime.now(),
-        isActive: true,
       );
 
-      // Insert user into database
-      await _databaseHelper.insertUser(newUser);
+      if (result['success']) {
+        final User newUser = result['user'];
+        
+        // Save to local SQLite database as cache
+        try {
+          await _databaseHelper.insertUser(newUser);
+        } catch (dbError) {
+          // Log database error but continue (Firebase account created successfully)
+          print('Local database error: $dbError');
+          // Still return success since Firebase account was created
+        }
 
-      return {
-        'success': true,
-        'message': 'Registration successful',
-        'user': newUser,
-      };
+        return {
+          'success': true,
+          'message': 'Registration successful',
+          'user': newUser,
+        };
+      } else {
+        return result;
+      }
     } catch (e) {
       return {
         'success': false,
@@ -103,43 +97,32 @@ class AuthService {
         };
       }
 
-      // Format mobile number
-      final formattedMobile = Validators.formatMobileNumber(mobileNumber);
+      // Call Firebase Auth to login
+      final result = await _firebaseAuthService.login(
+        mobileNumber: mobileNumber,
+        password: password,
+      );
 
-      // Get user from database
-      final user = await _databaseHelper.getUserByMobileNumber(formattedMobile);
+      if (result['success']) {
+        final User user = result['user'];
 
-      if (user == null) {
+        // Save to local SQLite database as cache
+        try {
+          await _databaseHelper.insertUser(user);
+        } catch (dbError) {
+          // Log database error but continue (Firebase login successful)
+          print('Local database error: $dbError');
+          // Still return success since Firebase login was successful
+        }
+
         return {
-          'success': false,
-          'message': 'Mobile number not found',
-          'errors': {'mobileNumber': 'User not found'},
+          'success': true,
+          'message': 'Login successful',
+          'user': user,
         };
+      } else {
+        return result;
       }
-
-      // Verify password
-      final hashedPassword = _hashPassword(password);
-      if (user.password != hashedPassword) {
-        return {
-          'success': false,
-          'message': 'Invalid password',
-          'errors': {'password': 'Incorrect password'},
-        };
-      }
-
-      // Check if user is active
-      if (!user.isActive) {
-        return {
-          'success': false,
-          'message': 'Account is inactive',
-        };
-      }
-
-      return {
-        'success': true,
-        'message': 'Login successful',
-        'user': user,
-      };
     } catch (e) {
       return {
         'success': false,
@@ -148,22 +131,20 @@ class AuthService {
     }
   }
 
-  // Hash password using SHA256
-  String _hashPassword(String password) {
-    return sha256.convert(utf8.encode(password)).toString();
-  }
-
-  // Verify password
-  bool _verifyPassword(String password, String hash) {
-    return _hashPassword(password) == hash;
-  }
-
-  // Get user by ID
+  // Get user by ID (try Firestore first, fallback/sync to SQLite)
   Future<User?> getUserById(String id) async {
     try {
+      // Get from Firestore
+      final user = await _firestoreService.getUser(id);
+      if (user != null) {
+        // Sync local cache
+        await _databaseHelper.insertUser(user);
+        return user;
+      }
+      // Fallback to SQLite
       return await _databaseHelper.getUserById(id);
     } catch (e) {
-      return null;
+      return await _databaseHelper.getUserById(id);
     }
   }
 
@@ -177,10 +158,22 @@ class AuthService {
     }
   }
 
-  // Update user profile
+  // Update user profile in both Firestore and local cache
   Future<Map<String, dynamic>> updateUserProfile(User user) async {
     try {
+      if (user.id == null) {
+        return {
+          'success': false,
+          'message': 'User ID is missing',
+        };
+      }
+
+      // Update in Firestore
+      await _firestoreService.saveUser(user);
+
+      // Update in local SQLite
       await _databaseHelper.updateUser(user);
+
       return {
         'success': true,
         'message': 'Profile updated successfully',
@@ -201,22 +194,6 @@ class AuthService {
     required String newPassword,
   }) async {
     try {
-      final user = await _databaseHelper.getUserById(userId);
-      if (user == null) {
-        return {
-          'success': false,
-          'message': 'User not found',
-        };
-      }
-
-      // Verify old password
-      if (user.password != _hashPassword(oldPassword)) {
-        return {
-          'success': false,
-          'message': 'Old password is incorrect',
-        };
-      }
-
       // Validate new password
       final validationError = Validators.validatePassword(newPassword);
       if (validationError != null) {
@@ -226,18 +203,13 @@ class AuthService {
         };
       }
 
-      // Update password
-      final updatedUser = user.copyWith(
-        password: _hashPassword(newPassword),
-        updatedAt: DateTime.now(),
+      // Change in Firebase Auth
+      final result = await _firebaseAuthService.changePassword(
+        oldPassword: oldPassword,
+        newPassword: newPassword,
       );
 
-      await _databaseHelper.updateUser(updatedUser);
-
-      return {
-        'success': true,
-        'message': 'Password changed successfully',
-      };
+      return result;
     } catch (e) {
       return {
         'success': false,
@@ -246,11 +218,10 @@ class AuthService {
     }
   }
 
-  // Logout (clear local data if needed)
+  // Logout
   Future<void> logout() async {
     try {
-      // Clear any cached data if needed
-      // This is where you'd clear SharedPreferences, tokens, etc.
+      await _firebaseAuthService.logout();
     } catch (e) {
       // Handle logout error
     }

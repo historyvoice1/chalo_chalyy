@@ -31,13 +31,35 @@ import 'package:chalo_chaly/screens/search_passengers_screen.dart';
 import 'package:chalo_chaly/screens/driver_requests_screen.dart';
 import 'package:chalo_chaly/screens/passenger_confirmations_screen.dart';
 
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import 'dart:ui';
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  
+  try {
+    await Firebase.initializeApp();
+    
+    // Pass all uncaught "fatal" errors from the framework to Crashlytics
+    FlutterError.onError = (errorDetails) {
+      FirebaseCrashlytics.instance.recordFlutterFatalError(errorDetails);
+    };
+    
+    // Pass all uncaught asynchronous errors that aren't handled by the Flutter framework to Crashlytics
+    PlatformDispatcher.instance.onError = (error, stack) {
+      FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
+      return true;
+    };
+  } catch (e) {
+    debugPrint('Firebase initialization failed: $e');
+  }
+
   runApp(const MyApp());
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({Key? key}) : super(key: key);
+  const MyApp({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -173,7 +195,7 @@ class MyApp extends StatelessWidget {
 }
 
 class AuthGateway extends StatelessWidget {
-  const AuthGateway({Key? key}) : super(key: key);
+  const AuthGateway({super.key});
 
   @override
   Widget build(BuildContext context) {

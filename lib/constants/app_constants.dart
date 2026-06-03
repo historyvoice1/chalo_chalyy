@@ -6,7 +6,7 @@ class AppConstants {
   
   // Database
   static const String databaseName = 'chalo_chaly.db';
-  static const int databaseVersion = 6; // Updated for Phase 8 integration
+  static const int databaseVersion = 7; // Fixed missing columns in users table
   
   // Validation
   static const int minPasswordLength = 8;

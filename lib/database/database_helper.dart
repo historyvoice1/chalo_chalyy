@@ -16,16 +16,40 @@ import 'package:chalo_chaly/models/driver_statistics_model.dart';
 import 'package:chalo_chaly/models/passenger_statistics_model.dart';
 import 'package:chalo_chaly/models/activity_log_model.dart';
 import 'package:chalo_chaly/constants/app_constants.dart';
+import 'package:chalo_chaly/services/firestore_service.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 
 class DatabaseHelper {
   static final DatabaseHelper _instance = DatabaseHelper._internal();
   static Database? _database;
+  final FirestoreService _firestoreService = FirestoreService();
 
   factory DatabaseHelper() {
     return _instance;
   }
 
   DatabaseHelper._internal();
+
+  Future<void> _syncToFirestore(String table, String? id, Map<String, dynamic> data) async {
+    if (id != null) {
+      try {
+        await _firestoreService.setDocument(table, id, data);
+      } catch (e) {
+        debugPrint('Firestore Sync Error: $e');
+      }
+    }
+  }
+
+  Future<void> _deleteFromFirestore(String table, String? id) async {
+    if (id != null) {
+      try {
+        await _firestoreService.deleteDocument(table, id);
+      } catch (e) {
+        debugPrint('Firestore Sync Delete Error: $e');
+      }
+    }
+  }
 
   Future<Database> get database async {
     if (_database != null) return _database!;
@@ -59,7 +83,9 @@ class DatabaseHelper {
         is_active INTEGER DEFAULT 1,
         profile_image TEXT,
         rating REAL,
-        total_rides INTEGER DEFAULT 0
+        total_rides INTEGER DEFAULT 0,
+        verification_status TEXT DEFAULT 'pending',
+        is_deactivated INTEGER DEFAULT 0
       )
     ''');
 
@@ -582,6 +608,19 @@ class DatabaseHelper {
     if (oldVersion < 6) {
       // Phase 8 Integration & Optimization
       
+      // Add missing columns to users table if they don't exist
+      try {
+        await db.execute('ALTER TABLE users ADD COLUMN verification_status TEXT DEFAULT "pending"');
+      } catch (e) {
+        debugPrint('verification_status column already exists or error: $e');
+      }
+      
+      try {
+        await db.execute('ALTER TABLE users ADD COLUMN is_deactivated INTEGER DEFAULT 0');
+      } catch (e) {
+        debugPrint('is_deactivated column already exists or error: $e');
+      }
+      
       // Add performance indexes
       await db.execute('''
         CREATE INDEX IF NOT EXISTS idx_ride_history_route ON ride_history(route)
@@ -658,7 +697,22 @@ class DatabaseHelper {
         }
       } catch (e) {
         // user_statistics table doesn't exist, skip migration
-        print('Statistics migration skipped: $e');
+        debugPrint('Statistics migration skipped: $e');
+      }
+    }
+    
+    if (oldVersion < 7) {
+      // Fix missing columns in users table
+      try {
+        await db.execute('ALTER TABLE users ADD COLUMN verification_status TEXT DEFAULT "pending"');
+      } catch (e) {
+        debugPrint('verification_status column already exists or error: $e');
+      }
+      
+      try {
+        await db.execute('ALTER TABLE users ADD COLUMN is_deactivated INTEGER DEFAULT 0');
+      } catch (e) {
+        debugPrint('is_deactivated column already exists or error: $e');
       }
     }
   }
@@ -672,6 +726,7 @@ class DatabaseHelper {
         user.toJson(),
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
+      await _syncToFirestore('users', user.id, user.toJson());
       return user.id ?? '';
     } catch (e) {
       throw Exception('Error inserting user: $e');
@@ -731,12 +786,15 @@ class DatabaseHelper {
   Future<int> updateUser(User user) async {
     final db = await database;
     try {
-      return await db.update(
+      final updatedUser = user.copyWith(updatedAt: DateTime.now());
+      final result = await db.update(
         'users',
-        user.copyWith(updatedAt: DateTime.now()).toJson(),
+        updatedUser.toJson(),
         where: 'id = ?',
         whereArgs: [user.id],
       );
+      await _syncToFirestore('users', user.id, updatedUser.toJson());
+      return result;
     } catch (e) {
       throw Exception('Error updating user: $e');
     }
@@ -745,11 +803,13 @@ class DatabaseHelper {
   Future<int> deleteUser(String id) async {
     final db = await database;
     try {
-      return await db.delete(
+      final result = await db.delete(
         'users',
         where: 'id = ?',
         whereArgs: [id],
       );
+      await _deleteFromFirestore('users', id);
+      return result;
     } catch (e) {
       throw Exception('Error deleting user: $e');
     }
@@ -802,6 +862,7 @@ class DatabaseHelper {
         notification.toJson(),
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
+      await _syncToFirestore('notifications', notification.id, notification.toJson());
       return notification.id ?? '';
     } catch (e) {
       throw Exception('Error inserting notification: $e');
@@ -811,6 +872,23 @@ class DatabaseHelper {
   Future<List<NotificationModel>> getNotificationsByUserId(String userId) async {
     final db = await database;
     try {
+      try {
+        final querySnapshot = await FirebaseFirestore.instance
+            .collection('notifications')
+            .where('user_id', isEqualTo: userId)
+            .get();
+        for (var doc in querySnapshot.docs) {
+          final notification = NotificationModel.fromJson(doc.data());
+          await db.insert(
+            'notifications',
+            notification.toJson(),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+      } catch (e) {
+        debugPrint('Firestore getNotificationsByUserId error: $e');
+      }
+
       final result = await db.query(
         'notifications',
         where: 'user_id = ?',
@@ -927,7 +1005,6 @@ class DatabaseHelper {
   }
 
   Future<int> incrementActivePosts(String userId) async {
-    final db = await database;
     try {
       final stats = await getUserStatistics(userId);
       if (stats != null) {
@@ -942,7 +1019,6 @@ class DatabaseHelper {
   }
 
   Future<int> incrementCompletedTrips(String userId) async {
-    final db = await database;
     try {
       final stats = await getUserStatistics(userId);
       if (stats != null) {
@@ -965,6 +1041,7 @@ class DatabaseHelper {
         ridePost.toJson(),
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
+      await _syncToFirestore('ride_posts', ridePost.id, ridePost.toJson());
       return ridePost.id ?? '';
     } catch (e) {
       throw Exception('Error inserting ride post: $e');
@@ -1007,6 +1084,27 @@ class DatabaseHelper {
   Future<List<RidePost>> searchRidesByRoute(String fromCity, String toCity) async {
     final db = await database;
     try {
+      // 1. Fetch from Firestore and cache in SQLite
+      try {
+        final querySnapshot = await FirebaseFirestore.instance
+            .collection('ride_posts')
+            .where('from_city', isEqualTo: fromCity)
+            .where('to_city', isEqualTo: toCity)
+            .where('status', isEqualTo: 'active')
+            .get();
+        for (var doc in querySnapshot.docs) {
+          final ride = RidePost.fromJson(doc.data());
+          await db.insert(
+            'ride_posts',
+            ride.toJson(),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+      } catch (e) {
+        debugPrint('Firestore search fetch error: $e');
+      }
+
+      // 2. Query SQLite
       final result = await db.query(
         'ride_posts',
         where: 'from_city = ? AND to_city = ? AND status = ?',
@@ -1022,12 +1120,14 @@ class DatabaseHelper {
   Future<int> updateRidePost(RidePost ridePost) async {
     final db = await database;
     try {
-      return await db.update(
+      final result = await db.update(
         'ride_posts',
         ridePost.toJson(),
         where: 'id = ?',
         whereArgs: [ridePost.id],
       );
+      await _syncToFirestore('ride_posts', ridePost.id, ridePost.toJson());
+      return result;
     } catch (e) {
       throw Exception('Error updating ride post: $e');
     }
@@ -1036,11 +1136,13 @@ class DatabaseHelper {
   Future<int> deleteRidePost(String id) async {
     final db = await database;
     try {
-      return await db.delete(
+      final result = await db.delete(
         'ride_posts',
         where: 'id = ?',
         whereArgs: [id],
       );
+      await _deleteFromFirestore('ride_posts', id);
+      return result;
     } catch (e) {
       throw Exception('Error deleting ride post: $e');
     }
@@ -1069,6 +1171,7 @@ class DatabaseHelper {
         request.toJson(),
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
+      await _syncToFirestore('passenger_requests', request.id, request.toJson());
       return request.id ?? '';
     } catch (e) {
       throw Exception('Error inserting passenger request: $e');
@@ -1111,6 +1214,27 @@ class DatabaseHelper {
   Future<List<PassengerRequest>> searchPassengerRequestsByRoute(String fromCity, String toCity) async {
     final db = await database;
     try {
+      // 1. Fetch from Firestore and cache in SQLite
+      try {
+        final querySnapshot = await FirebaseFirestore.instance
+            .collection('passenger_requests')
+            .where('from_city', isEqualTo: fromCity)
+            .where('to_city', isEqualTo: toCity)
+            .where('status', isEqualTo: 'active')
+            .get();
+        for (var doc in querySnapshot.docs) {
+          final request = PassengerRequest.fromJson(doc.data());
+          await db.insert(
+            'passenger_requests',
+            request.toJson(),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+      } catch (e) {
+        debugPrint('Firestore search passenger requests fetch error: $e');
+      }
+
+      // 2. Query SQLite
       final result = await db.query(
         'passenger_requests',
         where: 'from_city = ? AND to_city = ? AND status = ?',
@@ -1126,12 +1250,14 @@ class DatabaseHelper {
   Future<int> updatePassengerRequest(PassengerRequest request) async {
     final db = await database;
     try {
-      return await db.update(
+      final result = await db.update(
         'passenger_requests',
         request.toJson(),
         where: 'id = ?',
         whereArgs: [request.id],
       );
+      await _syncToFirestore('passenger_requests', request.id, request.toJson());
+      return result;
     } catch (e) {
       throw Exception('Error updating passenger request: $e');
     }
@@ -1140,11 +1266,13 @@ class DatabaseHelper {
   Future<int> deletePassengerRequest(String id) async {
     final db = await database;
     try {
-      return await db.delete(
+      final result = await db.delete(
         'passenger_requests',
         where: 'id = ?',
         whereArgs: [id],
       );
+      await _deleteFromFirestore('passenger_requests', id);
+      return result;
     } catch (e) {
       throw Exception('Error deleting passenger request: $e');
     }
@@ -1220,6 +1348,7 @@ class DatabaseHelper {
         booking.toJson(),
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
+      await _syncToFirestore('bookings', booking.id, booking.toJson());
       return booking.id ?? '';
     } catch (e) {
       throw Exception('Error inserting booking: $e');
@@ -1229,6 +1358,21 @@ class DatabaseHelper {
   Future<Booking?> getBookingById(String id) async {
     final db = await database;
     try {
+      // Try to fetch from Firestore to get real-time state first
+      try {
+        final doc = await FirebaseFirestore.instance.collection('bookings').doc(id).get();
+        if (doc.exists && doc.data() != null) {
+          final booking = Booking.fromJson(doc.data()!);
+          await db.insert(
+            'bookings',
+            booking.toJson(),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+      } catch (e) {
+        debugPrint('Firestore getBookingById error: $e');
+      }
+
       final result = await db.query(
         'bookings',
         where: 'id = ?',
@@ -1247,6 +1391,23 @@ class DatabaseHelper {
   Future<List<Booking>> getBookingsByDriver(String driverId) async {
     final db = await database;
     try {
+      try {
+        final querySnapshot = await FirebaseFirestore.instance
+            .collection('bookings')
+            .where('driver_id', isEqualTo: driverId)
+            .get();
+        for (var doc in querySnapshot.docs) {
+          final booking = Booking.fromJson(doc.data());
+          await db.insert(
+            'bookings',
+            booking.toJson(),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+      } catch (e) {
+        debugPrint('Firestore getBookingsByDriver fetch error: $e');
+      }
+
       final result = await db.query(
         'bookings',
         where: 'driver_id = ?',
@@ -1262,6 +1423,23 @@ class DatabaseHelper {
   Future<List<Booking>> getBookingsByPassenger(String passengerId) async {
     final db = await database;
     try {
+      try {
+        final querySnapshot = await FirebaseFirestore.instance
+            .collection('bookings')
+            .where('passenger_id', isEqualTo: passengerId)
+            .get();
+        for (var doc in querySnapshot.docs) {
+          final booking = Booking.fromJson(doc.data());
+          await db.insert(
+            'bookings',
+            booking.toJson(),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+      } catch (e) {
+        debugPrint('Firestore getBookingsByPassenger fetch error: $e');
+      }
+
       final result = await db.query(
         'bookings',
         where: 'passenger_id = ?',
@@ -1392,12 +1570,14 @@ class DatabaseHelper {
   Future<int> updateBooking(Booking booking) async {
     final db = await database;
     try {
-      return await db.update(
+      final result = await db.update(
         'bookings',
         booking.toJson(),
         where: 'id = ?',
         whereArgs: [booking.id],
       );
+      await _syncToFirestore('bookings', booking.id, booking.toJson());
+      return result;
     } catch (e) {
       throw Exception('Error updating booking: $e');
     }
@@ -1406,11 +1586,13 @@ class DatabaseHelper {
   Future<int> deleteBooking(String id) async {
     final db = await database;
     try {
-      return await db.delete(
+      final result = await db.delete(
         'bookings',
         where: 'id = ?',
         whereArgs: [id],
       );
+      await _deleteFromFirestore('bookings', id);
+      return result;
     } catch (e) {
       throw Exception('Error deleting booking: $e');
     }

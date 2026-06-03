@@ -3,9 +3,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:chalo_chaly/models/user_model.dart';
 import 'package:chalo_chaly/services/auth_service.dart';
 import 'package:chalo_chaly/constants/app_constants.dart';
+import 'package:chalo_chaly/services/fcm_service.dart';
 
 class AuthProvider extends ChangeNotifier {
   final AuthService _authService = AuthService();
+  final FCMService _fcmService = FCMService();
   late SharedPreferences _prefs;
 
   User? _currentUser;
@@ -36,6 +38,9 @@ class AuthProvider extends ChangeNotifier {
       if (userId != null) {
         _currentUser = await _authService.getUserById(userId);
         _isLoggedIn = _currentUser != null;
+        if (_isLoggedIn && _currentUser?.id != null) {
+          await _fcmService.initialize(_currentUser!.id);
+        }
       }
     }
     notifyListeners();
@@ -67,6 +72,11 @@ class AuthProvider extends ChangeNotifier {
         // Save to SharedPreferences
         await _saveUserToPreferences(_currentUser!);
 
+        // Initialize FCM push notifications
+        if (_currentUser?.id != null) {
+          await _fcmService.initialize(_currentUser!.id);
+        }
+
         _isLoading = false;
         notifyListeners();
         return true;
@@ -81,6 +91,10 @@ class AuthProvider extends ChangeNotifier {
       _isLoading = false;
       notifyListeners();
       return false;
+    } finally {
+      // Ensure loading is always set to false
+      _isLoading = false;
+      notifyListeners();
     }
   }
 
@@ -106,6 +120,11 @@ class AuthProvider extends ChangeNotifier {
         // Save to SharedPreferences
         await _saveUserToPreferences(_currentUser!);
 
+        // Initialize FCM push notifications
+        if (_currentUser?.id != null) {
+          await _fcmService.initialize(_currentUser!.id);
+        }
+
         _isLoading = false;
         notifyListeners();
         return true;
@@ -120,6 +139,10 @@ class AuthProvider extends ChangeNotifier {
       _isLoading = false;
       notifyListeners();
       return false;
+    } finally {
+      // Ensure loading is always set to false
+      _isLoading = false;
+      notifyListeners();
     }
   }
 
@@ -129,6 +152,11 @@ class AuthProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
+      // Unregister FCM token from Firestore
+      if (_currentUser?.id != null) {
+        await _fcmService.removeTokenFromFirestore(_currentUser!.id!);
+      }
+
       await _authService.logout();
       _currentUser = null;
       _isLoggedIn = false;
